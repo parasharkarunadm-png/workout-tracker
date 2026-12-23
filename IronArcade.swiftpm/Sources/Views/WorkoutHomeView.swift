@@ -9,6 +9,7 @@ private struct ActiveWorkoutLaunch: Identifiable {
 
 struct WorkoutHomeView: View {
     @Environment(\.appTheme) private var theme
+    @Environment(\.modelContext) private var modelContext
     @Query(sort: \Program.name) private var programs: [Program]
     @Query(sort: \WorkoutSession.startedAt, order: .reverse) private var sessions: [WorkoutSession]
 
@@ -20,6 +21,10 @@ struct WorkoutHomeView: View {
     @State private var suggestedTarget: (programID: Int, weekNum: Int, dayID: Int)?
     @State private var showingPreview: Bool = false
     @State private var activeLaunch: ActiveWorkoutLaunch?
+    @State private var sessionToAbandon: WorkoutSession?
+    @State private var showAbandonDialog: Bool = false
+    @State private var abandonError: String?
+    @State private var homeRevision: Int = 0
 
     private var selectedProgram: Program? {
         if let selectedProgramID {
@@ -63,8 +68,10 @@ struct WorkoutHomeView: View {
     }
 
     private var openSessionForSelectedDay: WorkoutSession? {
+        _ = homeRevision
         guard let day = selectedDay else { return nil }
         return sessions.first { session in
+            !session.isDeleted &&
             session.programDay?.externalID == day.externalID &&
             session.isOpen &&
             !session.loggedSets.isEmpty &&
@@ -98,6 +105,16 @@ struct WorkoutHomeView: View {
 
                             if let day = selectedDay, let program = selectedProgram {
                                 actionSection(program: program, day: day)
+                            }
+
+                            if let abandonError {
+                                Text(abandonError)
+                                    .font(.caption)
+                                    .foregroundStyle(theme.warning)
+                                    .padding(10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(theme.warning.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
                             }
 
                             if let program = selectedProgram {
@@ -134,6 +151,23 @@ struct WorkoutHomeView: View {
                 ) {
                     applyNextSuggestionForCurrentProgram()
                 }
+            }
+            .confirmationDialog(
+                "Abandon Open Session?",
+                isPresented: $showAbandonDialog,
+                titleVisibility: .visible,
+                presenting: sessionToAbandon
+            ) { session in
+                Button("Abandon Session", role: .destructive) {
+                    abandonOpenSession(session)
+                }
+                Button("Cancel", role: .cancel) {
+                    sessionToAbandon = nil
+                }
+            } message: { session in
+                let count = session.loggedSets.count
+                let noun = count == 1 ? "set" : "sets"
+                Text("This permanently deletes the unfinished session and its \(count) logged \(noun). It will no longer appear as open or affect your analytics, PR history, or suggestions.")
             }
         }
     }
@@ -281,6 +315,26 @@ struct WorkoutHomeView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
                         }
                     }
+
+                    Button(role: .destructive) {
+                        sessionToAbandon = openSession
+                        showAbandonDialog = true
+                    } label: {
+                        Label(
+                            theme.usesUppercaseHeaders ? "ABANDON SESSION" : "Abandon Session",
+                            systemImage: "trash"
+                        )
+                        .font(.system(.subheadline, design: theme.headerDesign).weight(.semibold))
+                        .foregroundStyle(Color.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.red.opacity(0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cardCornerRadius)
+                                .stroke(Color.red.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
+                    }
                 }
                 .padding()
                 .background(theme.warning.opacity(0.1))
@@ -326,7 +380,21 @@ struct WorkoutHomeView: View {
         }
     }
 
-    // MARK: - Smart Defaults
+    // MARK: - Smart Defaults & Session Actions
+
+    private func abandonOpenSession(_ session: WorkoutSession) {
+        RestNotificationManager.shared.cancelRestNotification()
+        modelContext.delete(session)
+        do {
+            try modelContext.save()
+            abandonError = nil
+            sessionToAbandon = nil
+            homeRevision += 1
+        } catch {
+            abandonError = "Could not abandon session: \(error.localizedDescription)"
+            sessionToAbandon = nil
+        }
+    }
 
     private func applyInitialDefaults() {
         guard !programs.isEmpty else {

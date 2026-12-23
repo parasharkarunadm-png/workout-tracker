@@ -28,6 +28,8 @@ struct ActiveWorkoutView: View {
     @State private var showSkippedAlert: Bool = false
     @State private var skippedExerciseNames: [String] = []
     @State private var showDiscardEmptyAlert: Bool = false
+    @State private var showLeaveDialog: Bool = false
+    @State private var showAbandonConfirm: Bool = false
     @State private var showPermissionInfoAlert: Bool = false
     @State private var completedSummary: WorkoutSummaryData?
     @State private var didInitialize: Bool = false
@@ -198,7 +200,7 @@ struct ActiveWorkoutView: View {
                     Button {
                         handleExitTapped()
                     } label: {
-                        Text(activeSession == nil ? "Close" : "Leave")
+                        Text((activeSession == nil || sessionLoggedSets.isEmpty) ? "Close" : "Leave")
                             .foregroundStyle(theme.secondaryText)
                     }
                 }
@@ -247,6 +249,38 @@ struct ActiveWorkoutView: View {
                 }
             } message: {
                 Text("No sets have been logged yet, so no workout session will be saved.")
+            }
+            .confirmationDialog(
+                "Leave Workout?",
+                isPresented: $showLeaveDialog,
+                titleVisibility: .visible
+            ) {
+                Button("Save & Leave (Resume Later)") {
+                    notifications.cancelRestNotification()
+                    dismiss()
+                }
+                Button("Abandon Session", role: .destructive) {
+                    abandonSession()
+                }
+                Button("Keep Working Out", role: .cancel) {}
+            } message: {
+                let count = sessionLoggedSets.count
+                let noun = count == 1 ? "set" : "sets"
+                Text("You have \(count) logged \(noun). Save to resume later, or abandon to permanently delete this session and its sets.")
+            }
+            .confirmationDialog(
+                "Abandon Session?",
+                isPresented: $showAbandonConfirm,
+                titleVisibility: .visible
+            ) {
+                Button("Abandon Session", role: .destructive) {
+                    abandonSession()
+                }
+                Button("Keep Working Out", role: .cancel) {}
+            } message: {
+                let count = sessionLoggedSets.count
+                let noun = count == 1 ? "set" : "sets"
+                Text("This permanently deletes this unfinished session and its \(count) logged \(noun) so they won't affect your analytics, PR history, or next-day suggestions.")
             }
             .alert("Rest Notifications Disabled", isPresented: $showPermissionInfoAlert) {
                 Button("OK", role: .cancel) {}
@@ -374,7 +408,7 @@ struct ActiveWorkoutView: View {
     }
 
     private var finishSection: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             Button {
                 handleFinishTapped()
             } label: {
@@ -383,15 +417,31 @@ struct ActiveWorkoutView: View {
                     .foregroundStyle(theme.accentText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(activeSession == nil ? theme.secondaryText.opacity(0.4) : theme.accent)
+                    .background(activeSession == nil || sessionLoggedSets.isEmpty ? theme.secondaryText.opacity(0.4) : theme.accent)
                     .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
             }
             .padding(.top, 6)
 
-            if activeSession == nil {
+            if activeSession == nil || sessionLoggedSets.isEmpty {
                 Text("Log your first set to start saving this session.")
                     .font(.caption)
                     .foregroundStyle(theme.secondaryText)
+            } else {
+                Button(role: .destructive) {
+                    showAbandonConfirm = true
+                } label: {
+                    Text(theme.usesUppercaseHeaders ? "ABANDON SESSION" : "Abandon Session")
+                        .font(.system(.subheadline, design: theme.headerDesign).weight(.semibold))
+                        .foregroundStyle(Color.red)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 11)
+                        .background(Color.red.opacity(0.08))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: theme.cardCornerRadius)
+                                .stroke(Color.red.opacity(0.35), lineWidth: 1)
+                        )
+                        .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
+                }
             }
         }
         .padding(.bottom, 24)
@@ -616,12 +666,28 @@ struct ActiveWorkoutView: View {
     }
 
     private func handleExitTapped() {
+        if let session = activeSession, !session.loggedSets.isEmpty {
+            showLeaveDialog = true
+            return
+        }
         notifications.cancelRestNotification()
         if let session = activeSession, session.loggedSets.isEmpty {
             modelContext.delete(session)
             saveContext()
             activeSession = nil
         }
+        dismiss()
+    }
+
+    private func abandonSession() {
+        notifications.cancelRestNotification()
+        if let session = activeSession {
+            modelContext.delete(session)
+            saveContext()
+            guard errorMessage == nil else { return }
+            activeSession = nil
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.warning)
         dismiss()
     }
 
