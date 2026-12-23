@@ -8,3 +8,8 @@ excel_converter.py
 set-db.sh
 workout_backup.sql
 x_requirements.txt
+seed_export.json
+*.local.json
+*.backup.json
+IronArcade.swiftpm/.swiftpm/
+IronArcade.swiftpm/Sources/Resources/seed_export.json
