@@ -181,6 +181,7 @@ struct ProgramDetailView: View {
     let program: Program
 
     @State private var selectedWeek: Int?
+    @State private var expandedNoteSetIDs: Set<Int> = []
 
     private var weekNumbers: [Int] {
         Set(program.days.map(\.weekNum)).sorted()
@@ -286,42 +287,47 @@ struct ProgramDetailView: View {
     }
 
     private func groupedExercises(for day: ProgramDay) -> [ExerciseGroup] {
-        let sortedSets = day.sets.sorted { lhs, rhs in
-            if lhs.setType.sortPriority != rhs.setType.sortPriority {
-                return lhs.setType.sortPriority < rhs.setType.sortPriority
-            }
-            if lhs.setNum != rhs.setNum {
-                return lhs.setNum < rhs.setNum
-            }
-            return lhs.externalID < rhs.externalID
-        }
+        var bucket: [Int: (name: String, muscle: String, minExternalID: Int, sets: [ProgramSet])] = [:]
 
-        var order: [Int] = []
-        var bucket: [Int: (name: String, muscle: String, sets: [ProgramSet])] = [:]
-
-        for ps in sortedSets {
+        for ps in day.sets {
             let exID = ps.exercise?.externalID ?? -ps.externalID
             let name = ps.exercise?.name ?? "Unknown Exercise"
             let muscle = ps.exercise?.primaryMuscle ?? ""
-            if bucket[exID] == nil {
-                order.append(exID)
-                bucket[exID] = (name, muscle, [ps])
+            if var entry = bucket[exID] {
+                entry.minExternalID = min(entry.minExternalID, ps.externalID)
+                entry.sets.append(ps)
+                bucket[exID] = entry
             } else {
-                bucket[exID]?.sets.append(ps)
+                bucket[exID] = (name, muscle, ps.externalID, [ps])
             }
         }
 
-        return order.compactMap { exID in
-            guard let entry = bucket[exID] else { return nil }
-            let labels = WorkoutLogic.labelSets(entry.sets.map(\.setType))
-            return ExerciseGroup(
-                id: exID,
-                name: entry.name,
-                muscle: entry.muscle,
-                sets: entry.sets,
-                labels: labels
-            )
-        }
+        return bucket
+            .sorted { lhs, rhs in
+                if lhs.value.minExternalID != rhs.value.minExternalID {
+                    return lhs.value.minExternalID < rhs.value.minExternalID
+                }
+                return lhs.key < rhs.key
+            }
+            .map { exID, entry in
+                let sortedSets = entry.sets.sorted { lhs, rhs in
+                    if lhs.setType.sortPriority != rhs.setType.sortPriority {
+                        return lhs.setType.sortPriority < rhs.setType.sortPriority
+                    }
+                    if lhs.setNum != rhs.setNum {
+                        return lhs.setNum < rhs.setNum
+                    }
+                    return lhs.externalID < rhs.externalID
+                }
+                let labels = WorkoutLogic.labelSets(sortedSets.map(\.setType))
+                return ExerciseGroup(
+                    id: exID,
+                    name: entry.name,
+                    muscle: entry.muscle,
+                    sets: sortedSets,
+                    labels: labels
+                )
+            }
     }
 
     private func dayCard(_ day: ProgramDay) -> some View {
@@ -386,41 +392,57 @@ struct ProgramDetailView: View {
     }
 
     private func plannedSetRow(_ ps: ProgramSet, label: String) -> some View {
-        HStack(spacing: 8) {
-            Text(label)
-                .font(.caption.bold().monospacedDigit())
-                .foregroundStyle(badgeForeground(ps.setType))
-                .frame(minWidth: 28)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 2)
-                .background(badgeBackground(ps.setType))
-                .clipShape(RoundedRectangle(cornerRadius: 4))
+        let trimmedNote = ps.notes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showNote = trimmedNote.flatMap { note in
+            (!note.isEmpty && !isRedundantNote(note, setType: ps.setType)) ? note : nil
+        }
+        let isExpanded = expandedNoteSetIDs.contains(ps.externalID)
 
-            Text(repsText(for: ps))
-                .font(.caption.weight(.semibold).monospacedDigit())
-                .foregroundStyle(theme.primaryText)
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(label)
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundStyle(badgeForeground(ps.setType))
+                    .frame(minWidth: 28)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(badgeBackground(ps.setType))
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
 
-            if let rir = ps.targetRir {
-                Text("RIR \(rir)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(theme.secondaryText)
+                Text(repsText(for: ps))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(theme.primaryText)
+
+                if let rir = ps.targetRir {
+                    Text("RIR \(rir)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(theme.secondaryText)
+                }
+
+                if let pct = ps.targetPct1rm {
+                    Text("\(WorkoutLogic.formatPct1RM(pct)) 1RM")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(theme.accent)
+                }
+
+                Spacer(minLength: 4)
             }
 
-            if let pct = ps.targetPct1rm {
-                Text(formatPct1RM(pct))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(theme.accent)
-            }
-
-            Spacer(minLength: 4)
-
-            if let notes = ps.notes?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !notes.isEmpty,
-               !isRedundantNote(notes, setType: ps.setType) {
-                Text(notes)
+            if let note = showNote {
+                Text(note)
                     .font(.caption2)
                     .foregroundStyle(theme.secondaryText)
-                    .lineLimit(1)
+                    .lineLimit(isExpanded ? nil : 3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 44)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        if isExpanded {
+                            expandedNoteSetIDs.remove(ps.externalID)
+                        } else {
+                            expandedNoteSetIDs.insert(ps.externalID)
+                        }
+                    }
             }
         }
         .padding(.vertical, 2)
@@ -437,14 +459,6 @@ struct ProgramDetailView: View {
             return "\(reps) reps"
         }
         return "—"
-    }
-
-    private func formatPct1RM(_ pct: Double) -> String {
-        let percent = pct <= 1.5 ? pct * 100.0 : pct
-        if percent.truncatingRemainder(dividingBy: 1) == 0 {
-            return "\(Int(percent))% 1RM"
-        }
-        return String(format: "%.1f%% 1RM", percent)
     }
 
     private func isRedundantNote(_ note: String, setType: SetType) -> Bool {

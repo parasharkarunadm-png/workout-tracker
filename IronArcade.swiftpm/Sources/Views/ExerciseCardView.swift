@@ -17,6 +17,7 @@ struct ExerciseCardView: View {
     let adHocLoggedSets: [LoggedSet]
     let historicalBest: SetPerformanceSnapshot?
     let isExpanded: Bool
+    let canSwap: Bool
     let onToggleExpand: () -> Void
     let onSwapTapped: () -> Void
     let onUndoLastSet: () -> Void
@@ -200,14 +201,15 @@ struct ExerciseCardView: View {
             }
 
             Button(action: onSwapTapped) {
-                Image(systemName: "arrow.triangle.2.circlepath")
+                Image(systemName: canSwap ? "arrow.triangle.2.circlepath" : "lock.fill")
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(theme.secondaryText)
+                    .foregroundStyle(canSwap ? theme.secondaryText : theme.secondaryText.opacity(0.45))
                     .frame(width: 34, height: 34)
-                    .background(theme.surfaceBorder.opacity(0.28))
+                    .background(theme.surfaceBorder.opacity(canSwap ? 0.28 : 0.14))
                     .clipShape(Circle())
             }
-            .accessibilityLabel("Swap \(effectiveExercise.name)")
+            .disabled(!canSwap)
+            .accessibilityLabel(canSwap ? "Swap \(effectiveExercise.name)" : "Swap locked after logging")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -325,21 +327,25 @@ private struct PendingSetRowView: View {
 
     private var targetText: String {
         let repPart: String
-        if programSet.setType == .amrap || programSet.targetReps == nil {
-            repPart = "AMRAP"
+        if programSet.setType == .amrap {
+            if let reps = programSet.targetReps {
+                repPart = "\(reps)+ AMRAP"
+            } else {
+                repPart = "AMRAP"
+            }
         } else if let reps = programSet.targetReps {
             repPart = "\(reps) reps"
         } else {
-            repPart = "Reps"
+            let notesLower = (programSet.notes ?? "").lowercased()
+            if notesLower.contains("sec") || notesLower.contains("min") || notesLower.contains("hold") {
+                repPart = "Timed"
+            } else {
+                repPart = "—"
+            }
         }
         var parts = [repPart]
         if let pct = programSet.targetPct1rm, pct > 0 {
-            let percent = pct <= 1.5 ? pct * 100.0 : pct
-            let rounded = percent.rounded()
-            let formatted = abs(percent - rounded) < 0.05
-                ? "\(Int(rounded))%"
-                : String(format: "%.1f%%", percent)
-            parts.append("@ \(formatted) 1RM")
+            parts.append("@ \(WorkoutLogic.formatPct1RM(pct)) 1RM")
         }
         if let rir = programSet.targetRir {
             parts.append("• RIR \(rir)")

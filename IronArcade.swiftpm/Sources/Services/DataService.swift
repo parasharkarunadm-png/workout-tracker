@@ -23,6 +23,22 @@ struct ImportSummary {
     var programSets: Int = 0
     var sessions: Int = 0
     var loggedSets: Int = 0
+
+    var updatedExercises: Int = 0
+    var updatedAliases: Int = 0
+    var updatedPrograms: Int = 0
+    var updatedProgramDays: Int = 0
+    var updatedProgramSets: Int = 0
+    var updatedSessions: Int = 0
+    var updatedLoggedSets: Int = 0
+
+    var totalInserted: Int {
+        exercises + aliases + programs + programDays + programSets + sessions + loggedSets
+    }
+
+    var totalUpdated: Int {
+        updatedExercises + updatedAliases + updatedPrograms + updatedProgramDays + updatedProgramSets + updatedSessions + updatedLoggedSets
+    }
 }
 
 @MainActor
@@ -45,6 +61,7 @@ enum DataService {
                 existing.equipment = dto.equipment
                 existing.movementPattern = dto.movementPattern
                 existing.notes = dto.notes
+                summary.updatedExercises += 1
             } else {
                 let model = Exercise(
                     externalID: dto.id,
@@ -68,6 +85,7 @@ enum DataService {
             if let existing = aliasMap[dto.id] {
                 existing.alias = dto.alias.lowercased()
                 existing.exercise = ex
+                summary.updatedAliases += 1
             } else {
                 let model = ExerciseAlias(externalID: dto.id, alias: dto.alias, exercise: ex)
                 context.insert(model)
@@ -83,6 +101,7 @@ enum DataService {
             if let existing = programMap[dto.id] {
                 existing.name = dto.name
                 existing.source = dto.source
+                summary.updatedPrograms += 1
             } else {
                 let model = Program(
                     externalID: dto.id,
@@ -108,6 +127,7 @@ enum DataService {
                 existing.dayNum = dto.dayNum
                 existing.label = dto.label
                 existing.program = program
+                summary.updatedProgramDays += 1
             } else {
                 let model = ProgramDay(
                     externalID: dto.id,
@@ -138,6 +158,7 @@ enum DataService {
                 existing.notes = dto.notes
                 existing.day = day
                 existing.exercise = ex
+                summary.updatedProgramSets += 1
             } else {
                 let model = ProgramSet(
                     externalID: dto.id,
@@ -167,9 +188,11 @@ enum DataService {
             if let existing = sessionMap[dto.id] {
                 existing.startedAt = ISO8601DateHelper.parse(dto.startedAt) ?? existing.startedAt
                 existing.durationMins = dto.durationMins
+                existing.endedAt = dto.durationMins.map { existing.startedAt.addingTimeInterval(Double($0 * 60)) }
                 existing.notes = dto.notes
                 existing.swaps = decodedSwaps
                 existing.programDay = day
+                summary.updatedSessions += 1
             } else {
                 let started = ISO8601DateHelper.parse(dto.startedAt) ?? .now
                 let ended = dto.durationMins.map { started.addingTimeInterval(Double($0 * 60)) }
@@ -206,6 +229,7 @@ enum DataService {
                 existing.programSetExternalID = dto.programSetID
                 existing.session = session
                 existing.exercise = ex
+                summary.updatedLoggedSets += 1
             } else {
                 let model = LoggedSet(
                     externalID: dto.id,

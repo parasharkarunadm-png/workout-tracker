@@ -44,6 +44,68 @@ protocol AppTheme {
     var usesUppercaseHeaders: Bool { get }
 }
 
+enum WordmarkStyle {
+    case arcadeBadge
+    case studioClean
+    case terminalPrompt
+}
+
+extension AppTheme {
+    var wordmarkStyle: WordmarkStyle {
+        switch id {
+        case .ironArcade, .daylightChalk: return .arcadeBadge
+        case .obsidianStudio: return .studioClean
+        case .terminalMono: return .terminalPrompt
+        }
+    }
+
+    var heroSectionLabel: String {
+        switch id {
+        case .ironArcade, .daylightChalk: return "TODAY'S QUEST"
+        case .obsidianStudio: return "Today's Workout"
+        case .terminalMono: return "ACTIVE PROTOCOL"
+        }
+    }
+
+    var challengeSectionLabel: String {
+        switch id {
+        case .ironArcade, .daylightChalk: return "DAILY CHALLENGE"
+        case .obsidianStudio: return "Today's Target"
+        case .terminalMono: return "OBJECTIVE"
+        }
+    }
+
+    var startCTALabel: String {
+        switch id {
+        case .ironArcade, .daylightChalk: return "START WORKOUT"
+        case .obsidianStudio: return "Start Workout"
+        case .terminalMono: return "START SESSION"
+        }
+    }
+
+    var ctaIsCapsule: Bool {
+        switch id {
+        case .ironArcade, .daylightChalk: return true
+        case .obsidianStudio, .terminalMono: return false
+        }
+    }
+
+    var badgeCornerRadius: CGFloat {
+        switch id {
+        case .terminalMono: return 2
+        default: return 10
+        }
+    }
+
+    var bannerBackground: Color {
+        accent.opacity(colorScheme == .dark ? 0.12 : 0.09)
+    }
+
+    var bannerBorder: Color {
+        accent.opacity(colorScheme == .dark ? 0.35 : 0.28)
+    }
+}
+
 struct IronArcadeTheme: AppTheme {
     let id: ThemeID = .ironArcade
     let colorScheme: ColorScheme = .dark

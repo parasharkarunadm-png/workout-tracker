@@ -38,25 +38,21 @@ struct ActiveWorkoutView: View {
     private let restPresets = [60, 90, 120, 180]
 
     private var slots: [ExerciseSlot] {
-        let sortedAll = programDay.sets.sorted {
-            if $0.setNum != $1.setNum { return $0.setNum < $1.setNum }
-            return $0.externalID < $1.externalID
-        }
-
-        var order: [Int] = []
-        var bucket: [Int: (Exercise, [ProgramSet])] = [:]
-        for ps in sortedAll {
+        var bucket: [Int: (Exercise, [ProgramSet], Int)] = [:]
+        for ps in programDay.sets {
             guard let ex = ps.exercise else { continue }
-            if bucket[ex.externalID] == nil {
-                order.append(ex.externalID)
-                bucket[ex.externalID] = (ex, [ps])
+            if var entry = bucket[ex.externalID] {
+                entry.1.append(ps)
+                if ps.externalID < entry.2 { entry.2 = ps.externalID }
+                bucket[ex.externalID] = entry
             } else {
-                bucket[ex.externalID]?.1.append(ps)
+                bucket[ex.externalID] = (ex, [ps], ps.externalID)
             }
         }
 
-        return order.compactMap { exID in
-            guard let (ex, sets) = bucket[exID] else { return nil }
+        let orderedEntries = bucket.values.sorted { $0.2 < $1.2 }
+
+        return orderedEntries.map { ex, sets, _ in
             let sortedSets = sets.sorted {
                 if $0.setType.sortPriority != $1.setType.sortPriority {
                     return $0.setType.sortPriority < $1.setType.sortPriority
@@ -66,7 +62,7 @@ struct ActiveWorkoutView: View {
             }
             let labels = WorkoutLogic.labelSets(sortedSets.map(\.setType))
             return ExerciseSlot(
-                id: exID,
+                id: ex.externalID,
                 originalExercise: ex,
                 plannedSets: sortedSets,
                 setLabels: labels
@@ -136,6 +132,8 @@ struct ActiveWorkoutView: View {
                                         return $0.externalID < $1.externalID
                                     }
 
+                                let slotHasLoggedSets = !loggedPlannedByPSID.isEmpty || !adHocForSlot.isEmpty
+
                                 ExerciseCardView(
                                     slot: slot,
                                     effectiveExercise: effective,
@@ -144,6 +142,7 @@ struct ActiveWorkoutView: View {
                                     adHocLoggedSets: adHocForSlot,
                                     historicalBest: historicalBest(for: effective),
                                     isExpanded: expandedSlotIDs.contains(slot.id),
+                                    canSwap: !slotHasLoggedSets,
                                     onToggleExpand: {
                                         withAnimation(.easeInOut(duration: 0.2)) {
                                             if expandedSlotIDs.contains(slot.id) {
@@ -154,6 +153,7 @@ struct ActiveWorkoutView: View {
                                         }
                                     },
                                     onSwapTapped: {
+                                        guard !slotHasLoggedSets else { return }
                                         swapTargetSlot = slot
                                     },
                                     onUndoLastSet: {

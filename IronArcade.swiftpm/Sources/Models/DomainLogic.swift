@@ -124,4 +124,13 @@ enum WorkoutLogic {
         }
         return String(format: "%.1f lb", lb)
     }
+
+    static func formatPct1RM(_ value: Double) -> String {
+        let percent = value <= 1.5 ? value * 100.0 : value
+        let rounded = percent.rounded()
+        if abs(percent - rounded) < 0.05 {
+            return "\(Int(rounded))%"
+        }
+        return String(format: "%.1f%%", percent)
+    }
 }

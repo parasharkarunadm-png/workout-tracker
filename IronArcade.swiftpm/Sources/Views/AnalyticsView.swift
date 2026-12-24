@@ -9,6 +9,13 @@ private enum AnalyticsTrendMetric: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+private enum AnalyticsDataScope: String, CaseIterable, Identifiable {
+    case thisProgram = "This Program"
+    case allPrograms = "All Programs"
+
+    var id: String { rawValue }
+}
+
 private struct LoadTrendPoint: Identifiable {
     let id: Int // session externalID
     let date: Date
@@ -56,6 +63,7 @@ struct AnalyticsView: View {
     @State private var selectedProgramID: Int?
     @State private var didInitializeSelection = false
     @State private var selectedExerciseID: Int?
+    @State private var dataScope: AnalyticsDataScope = .thisProgram
     @State private var trendMetric: AnalyticsTrendMetric = .load
 
     @State private var selectedLoadDate: Date?
@@ -92,10 +100,23 @@ struct AnalyticsView: View {
         return availableExercises.first(where: { $0.externalID == id })
     }
 
-    private var setsForSelectedExercise: [LoggedSet] {
+    private var isScopedToSpecificProgram: Bool {
+        dataScope == .thisProgram && selectedProgramID != nil
+    }
+
+    private var lifetimeSetsForSelectedExercise: [LoggedSet] {
         guard let exID = selectedExerciseID else { return [] }
         return allLoggedSets.filter { set in
             set.exercise?.externalID == exID && set.session != nil
+        }
+    }
+
+    private var setsForSelectedExercise: [LoggedSet] {
+        guard isScopedToSpecificProgram, let programID = selectedProgramID else {
+            return lifetimeSetsForSelectedExercise
+        }
+        return lifetimeSetsForSelectedExercise.filter { set in
+            set.session?.programDay?.program?.externalID == programID
         }
     }
 
@@ -280,6 +301,30 @@ struct AnalyticsView: View {
                                         ? "Log at least one set to inspect exercise trends."
                                         : "This program has no planned exercises yet."
                                 )
+                            } else if isScopedToSpecificProgram && setsForSelectedExercise.isEmpty {
+                                if !lifetimeSetsForSelectedExercise.isEmpty {
+                                    VStack(spacing: 12) {
+                                        emptyCard(
+                                            icon: "calendar.badge.clock",
+                                            title: "No Sets for This Program",
+                                            message: "No sets logged for this program yet — switch to All Programs to view your lifetime history."
+                                        )
+                                        Button {
+                                            dataScope = .allPrograms
+                                        } label: {
+                                            Label("View All Programs", systemImage: "chart.xyaxis.line")
+                                                .font(.subheadline.bold())
+                                        }
+                                        .buttonStyle(.borderedProminent)
+                                        .tint(theme.accent)
+                                    }
+                                } else {
+                                    emptyCard(
+                                        icon: "chart.line.uptrend.xyaxis",
+                                        title: "No Logged Sets Yet",
+                                        message: "Log at least one set for this exercise to see trends, rest intervals, and PR history."
+                                    )
+                                }
                             } else {
                                 summaryStatsRow
                                 trendChartCard
@@ -302,6 +347,9 @@ struct AnalyticsView: View {
                 reconcileSelections()
             }
             .onChange(of: selectedExerciseID) { _, _ in
+                clearChartSelections()
+            }
+            .onChange(of: dataScope) { _, _ in
                 clearChartSelections()
             }
         }
@@ -363,6 +411,25 @@ struct AnalyticsView: View {
                         metadataPill(ex.movementPattern)
                     }
                 }
+
+                if selectedProgramID != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        sectionLabel("Data Scope")
+                        Picker("Data Scope", selection: $dataScope) {
+                            ForEach(AnalyticsDataScope.allCases) { scope in
+                                Text(scope.rawValue).tag(scope)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+
+                        if dataScope == .allPrograms {
+                            Text("Showing lifetime history across all programs.")
+                                .font(.caption2)
+                                .foregroundStyle(theme.secondaryText)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
         }
         .padding(14)
@@ -377,21 +444,22 @@ struct AnalyticsView: View {
     // MARK: - Summary KPIs
 
     private var summaryStatsRow: some View {
-        HStack(spacing: 10) {
+        let isLifetime = !isScopedToSpecificProgram
+        return HStack(spacing: 10) {
             statTile(
-                title: "Current Max",
+                title: isLifetime ? "All-Time Max" : "Program Max",
                 value: allTimeBestSet.map { "\(formatNumber($0.weightLb)) × \($0.reps)" } ?? "—",
                 unit: allTimeBestSet != nil ? "lb" : nil,
                 highlight: false
             )
             statTile(
-                title: "Sessions",
+                title: "Working Sessions",
                 value: "\(loadTrendPoints.count)",
                 unit: nil,
                 highlight: false
             )
             statTile(
-                title: "Total PRs",
+                title: isLifetime ? "All-Time PRs" : "Program PRs",
                 value: "\(prHistoryRows.count)",
                 unit: nil,
                 highlight: !prHistoryRows.isEmpty
@@ -837,23 +905,28 @@ struct AnalyticsView: View {
         return result
     }
 
+    private func mostRecentlyLoggedProgramID() -> Int? {
+        let validIDs = Set(programs.map(\.externalID))
+        return sessions.first(where: { session in
+            guard !session.loggedSets.isEmpty,
+                  let pid = session.programDay?.program?.externalID else {
+                return false
+            }
+            return validIDs.contains(pid)
+        })?.programDay?.program?.externalID
+    }
+
     private func initializeIfNeeded() {
         guard !didInitializeSelection else { return }
         didInitializeSelection = true
 
-        if let recentProgramID = sessions.first(where: { !$0.loggedSets.isEmpty })?.programDay?.program?.externalID {
-            selectedProgramID = recentProgramID
-        } else if let firstProgram = programs.first {
-            selectedProgramID = firstProgram.externalID
-        } else {
-            selectedProgramID = nil
-        }
+        selectedProgramID = mostRecentlyLoggedProgramID() ?? programs.first?.externalID
         reconcileExerciseSelection()
     }
 
     private func reconcileSelections() {
         if let pid = selectedProgramID, !programs.contains(where: { $0.externalID == pid }) {
-            selectedProgramID = programs.first?.externalID
+            selectedProgramID = mostRecentlyLoggedProgramID() ?? programs.first?.externalID
         }
         reconcileExerciseSelection()
     }

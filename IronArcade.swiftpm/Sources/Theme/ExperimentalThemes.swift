@@ -24,7 +24,7 @@ struct DaylightChalkTheme: AppTheme {
     let colorScheme: ColorScheme = .light
     let background = Color(red: 0.957, green: 0.945, blue: 0.925)
     let surface = Color.white
-    let surfaceBorder = Color(red: 0.831, green: 0.808, blue: 0.765)
+    let surfaceBorder = Color(red: 0.784, green: 0.753, blue: 0.698)
     let primaryText = Color(red: 0.094, green: 0.094, blue: 0.106)
     let secondaryText = Color(red: 0.341, green: 0.325, blue: 0.306)
     let accent = Color(red: 0.761, green: 0.204, blue: 0.141)

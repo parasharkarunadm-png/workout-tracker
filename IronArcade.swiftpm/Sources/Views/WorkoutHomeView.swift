@@ -10,6 +10,8 @@ private struct ActiveWorkoutLaunch: Identifiable {
 struct WorkoutHomeView: View {
     @Environment(\.appTheme) private var theme
     @Environment(\.modelContext) private var modelContext
+    @AppStorage("showGamification") private var showGamification: Bool = true
+
     @Query(sort: \Program.name) private var programs: [Program]
     @Query(sort: \WorkoutSession.startedAt, order: .reverse) private var sessions: [WorkoutSession]
 
@@ -20,6 +22,8 @@ struct WorkoutHomeView: View {
 
     @State private var suggestedTarget: (programID: Int, weekNum: Int, dayID: Int)?
     @State private var showingPreview: Bool = false
+    @State private var showingAdHocBuilder: Bool = false
+    @State private var pendingAdHocDay: ProgramDay?
     @State private var activeLaunch: ActiveWorkoutLaunch?
     @State private var sessionToAbandon: WorkoutSession?
     @State private var showAbandonDialog: Bool = false
@@ -79,6 +83,51 @@ struct WorkoutHomeView: View {
         }
     }
 
+    private var sessionInputs: [SessionSummaryInput] {
+        _ = homeRevision
+        return sessions.compactMap { session in
+            guard !session.isDeleted else { return nil }
+            let logged = session.loggedSets.compactMap { ls -> LoggedSetSummaryInput? in
+                guard !ls.isDeleted, let ex = ls.exercise else { return nil }
+                return LoggedSetSummaryInput(
+                    loggedAt: ls.loggedAt,
+                    exerciseExternalID: ex.externalID,
+                    exerciseName: ex.name,
+                    weightLb: ls.weightLb,
+                    reps: ls.reps,
+                    isWarmup: ls.setType == .warmup,
+                    countsTowardPR: ls.setType.countsTowardPR,
+                    isPR: ls.isPR
+                )
+            }
+            return SessionSummaryInput(
+                startedAt: session.startedAt,
+                endedAt: session.endedAt,
+                isCompleted: !session.isOpen,
+                dayLabel: session.programDay?.label ?? "Workout",
+                programName: session.programDay?.program?.name,
+                loggedSets: logged
+            )
+        }
+    }
+
+    private var plannedInputsForSelectedDay: [PlannedSetSummaryInput] {
+        guard let day = selectedDay else { return [] }
+        return day.sets
+            .sorted { $0.externalID < $1.externalID }
+            .compactMap { ps -> PlannedSetSummaryInput? in
+                guard let ex = ps.exercise else { return nil }
+                return PlannedSetSummaryInput(
+                    exerciseExternalID: ex.externalID,
+                    exerciseName: ex.name,
+                    primaryMuscle: ex.primaryMuscle,
+                    movementPattern: ex.movementPattern,
+                    equipment: ex.equipment,
+                    isWarmup: ps.setType == .warmup
+                )
+            }
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -87,24 +136,67 @@ struct WorkoutHomeView: View {
                 if programs.isEmpty {
                     emptyStateView
                 } else {
+                    let plannedInputs = plannedInputsForSelectedDay
+                    let previewItems = GamificationEngine.buildPreviewItems(from: plannedInputs)
+                    let snapshot = GamificationEngine.computeSnapshot(
+                        sessions: sessionInputs,
+                        plannedSetsForSelectedDay: plannedInputs,
+                        selectedDayLabel: selectedDay?.label ?? "Workout",
+                        selectedProgramName: selectedProgram?.name
+                    )
+
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 18) {
-                            Text(theme.usesUppercaseHeaders ? "SELECT YOUR BATTLE" : "Start a Workout")
-                                .font(.system(.title2, design: theme.headerDesign).bold())
-                                .foregroundStyle(theme.primaryText)
-                                .tracking(theme.usesUppercaseHeaders ? 1.5 : 0)
+                        VStack(alignment: .leading, spacing: 14) {
+                            headerRow(snapshot: snapshot)
 
-                            pickerCard
+                            WeeklySnapshotBannerView(weekly: snapshot.weekly)
 
-                            if isShowingSuggestedSelection {
-                                Label("Suggested based on your last session", systemImage: "lightbulb.fill")
-                                    .font(.caption.weight(.medium))
+                            if let program = selectedProgram, let day = selectedDay {
+                                Text(theme.heroSectionLabel)
+                                    .font(.caption.weight(.bold))
+                                    .tracking(theme.usesUppercaseHeaders ? 1.2 : 0)
                                     .foregroundStyle(theme.secondaryText)
-                                    .padding(.horizontal, 4)
-                            }
+                                    .padding(.top, 2)
 
-                            if let day = selectedDay, let program = selectedProgram {
-                                actionSection(program: program, day: day)
+                                WorkoutHeroCardView(
+                                    programs: programs,
+                                    selectedProgram: program,
+                                    availableWeeks: availableWeeks,
+                                    selectedWeekNum: selectedWeekNum ?? availableWeeks.first ?? 1,
+                                    availableDays: availableDays,
+                                    selectedDay: day,
+                                    previewItems: previewItems,
+                                    snapshot: snapshot,
+                                    showGamification: showGamification,
+                                    isShowingSuggestedSelection: isShowingSuggestedSelection,
+                                    openSession: openSessionForSelectedDay,
+                                    onSelectProgram: { newID in
+                                        guard newID != selectedProgramID else { return }
+                                        selectedProgramID = newID
+                                        applyNextSuggestionForCurrentProgram()
+                                    },
+                                    onSelectWeek: { newWeek in
+                                        guard newWeek != selectedWeekNum else { return }
+                                        selectedWeekNum = newWeek
+                                        selectedDayID = availableDays.first?.externalID
+                                    },
+                                    onSelectDay: { newDayID in
+                                        selectedDayID = newDayID
+                                    },
+                                    onStartFresh: {
+                                        activeLaunch = ActiveWorkoutLaunch(programDay: day, existingSession: nil)
+                                    },
+                                    onResumeSession: { session in
+                                        activeLaunch = ActiveWorkoutLaunch(programDay: day, existingSession: session)
+                                    },
+                                    onAbandonTapped: { session in
+                                        sessionToAbandon = session
+                                        showAbandonDialog = true
+                                    },
+                                    onPreviewTapped: {
+                                        showingPreview = true
+                                    }
+                                )
                             }
 
                             if let abandonError {
@@ -117,21 +209,30 @@ struct WorkoutHomeView: View {
                                     .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
                             }
 
+                            if showGamification {
+                                DailyChallengeCardView(challenge: snapshot.challenge)
+                            }
+
+                            buildAdHocButton
+
                             if let program = selectedProgram {
-                                ProgramASCIIArtView(programName: program.name)
-                                    .padding(.top, 4)
+                                ProgramASCIIArtDisclosureView(programName: program.name)
                             }
                         }
-                        .padding()
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 24)
                     }
                 }
             }
-            .navigationTitle("Iron Arcade")
-            .toolbarColorScheme(theme.colorScheme, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
             .onAppear {
                 if !didApplyInitialDefaults || selectedProgramID == nil {
                     applyInitialDefaults()
                     didApplyInitialDefaults = true
+                }
+                if sessions.isEmpty {
+                    suggestedTarget = nil
                 }
             }
             .onChange(of: programs.count) { _, _ in
@@ -139,9 +240,24 @@ struct WorkoutHomeView: View {
                     applyInitialDefaults()
                 }
             }
+            .onChange(of: sessions.count) { _, _ in
+                if sessions.isEmpty {
+                    suggestedTarget = nil
+                }
+            }
             .sheet(isPresented: $showingPreview) {
                 if let program = selectedProgram, let day = selectedDay {
                     WorkoutPreviewSheet(programName: program.name, programDay: day)
+                }
+            }
+            .sheet(isPresented: $showingAdHocBuilder, onDismiss: {
+                if let day = pendingAdHocDay {
+                    pendingAdHocDay = nil
+                    activeLaunch = ActiveWorkoutLaunch(programDay: day, existingSession: nil)
+                }
+            }) {
+                AdHocWorkoutBuilderSheet { newDay in
+                    pendingAdHocDay = newDay
                 }
             }
             .fullScreenCover(item: $activeLaunch) { launch in
@@ -174,8 +290,56 @@ struct WorkoutHomeView: View {
 
     // MARK: - Subviews
 
+    private func headerRow(snapshot: GamificationSnapshot) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            IronArcadeWordmarkView()
+            Spacer(minLength: 8)
+            if showGamification {
+                LevelXPPillView(
+                    level: snapshot.level,
+                    xpIntoLevel: snapshot.xpIntoLevel,
+                    xpPerLevel: snapshot.xpPerLevel,
+                    progressFraction: snapshot.progressFraction
+                )
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var buildAdHocButton: some View {
+        Button {
+            showingAdHocBuilder = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.accent)
+                Text(theme.usesUppercaseHeaders ? "BUILD AD-HOC WORKOUT" : "Build Ad-Hoc Workout")
+                    .font(.system(.subheadline, design: theme.headerDesign).bold())
+                    .foregroundStyle(theme.primaryText)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(theme.secondaryText)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity)
+            .background(theme.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cardCornerRadius)
+                    .stroke(theme.surfaceBorder, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var emptyStateView: some View {
         VStack(spacing: 14) {
+            IronArcadeWordmarkView()
+                .padding(.bottom, 8)
+
             Image(systemName: "tray.and.arrow.down.fill")
                 .font(.system(size: 46))
                 .foregroundStyle(theme.accent)
@@ -188,9 +352,10 @@ struct WorkoutHomeView: View {
                 .font(.subheadline)
                 .foregroundStyle(theme.secondaryText)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 24)
+                .padding(.horizontal, 12)
         }
         .padding(28)
+        .frame(maxWidth: .infinity)
         .background(theme.surface)
         .overlay(
             RoundedRectangle(cornerRadius: theme.cardCornerRadius)
@@ -198,186 +363,6 @@ struct WorkoutHomeView: View {
         )
         .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
         .padding()
-    }
-
-    private var pickerCard: some View {
-        VStack(spacing: 14) {
-            pickerRow(title: "Program") {
-                Picker("Program", selection: Binding(
-                    get: { selectedProgram?.externalID ?? -1 },
-                    set: { newID in
-                        guard newID != selectedProgramID else { return }
-                        selectedProgramID = newID
-                        applyNextSuggestionForCurrentProgram()
-                    }
-                )) {
-                    ForEach(programs, id: \.externalID) { program in
-                        Text(program.name).tag(program.externalID)
-                    }
-                }
-                .pickerStyle(.menu)
-                .tint(theme.primaryText)
-            }
-
-            Divider().overlay(theme.surfaceBorder)
-
-            pickerRow(title: "Week") {
-                Picker("Week", selection: Binding(
-                    get: { selectedWeekNum ?? availableWeeks.first ?? 1 },
-                    set: { newWeek in
-                        guard newWeek != selectedWeekNum else { return }
-                        selectedWeekNum = newWeek
-                        selectedDayID = availableDays.first?.externalID
-                    }
-                )) {
-                    ForEach(availableWeeks, id: \.self) { week in
-                        Text("Week \(week)").tag(week)
-                    }
-                }
-                .pickerStyle(.menu)
-                .tint(theme.primaryText)
-            }
-
-            Divider().overlay(theme.surfaceBorder)
-
-            pickerRow(title: "Day") {
-                Picker("Day", selection: Binding(
-                    get: { selectedDay?.externalID ?? -1 },
-                    set: { newDayID in
-                        selectedDayID = newDayID
-                    }
-                )) {
-                    ForEach(availableDays, id: \.externalID) { day in
-                        Text(day.label).tag(day.externalID)
-                    }
-                }
-                .pickerStyle(.menu)
-                .tint(theme.primaryText)
-            }
-        }
-        .padding()
-        .background(theme.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: theme.cardCornerRadius)
-                .stroke(theme.surfaceBorder, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-    }
-
-    private func pickerRow<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        HStack {
-            Text(theme.usesUppercaseHeaders ? title.uppercased() : title)
-                .font(.caption.weight(.bold))
-                .foregroundStyle(theme.secondaryText)
-            Spacer()
-            content()
-        }
-    }
-
-    private func actionSection(program: Program, day: ProgramDay) -> some View {
-        VStack(spacing: 12) {
-            if let openSession = openSessionForSelectedDay {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundStyle(theme.warning)
-                        Text("Open session from today • \(openSession.loggedSets.count) sets logged")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(theme.primaryText)
-                    }
-
-                    HStack(spacing: 10) {
-                        Button {
-                            activeLaunch = ActiveWorkoutLaunch(programDay: day, existingSession: openSession)
-                        } label: {
-                            Text(theme.usesUppercaseHeaders ? "RESUME SESSION" : "Resume Session")
-                                .font(.system(.subheadline, design: theme.headerDesign).bold())
-                                .foregroundStyle(theme.accentText)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(theme.accent)
-                                .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-                        }
-
-                        Button {
-                            activeLaunch = ActiveWorkoutLaunch(programDay: day, existingSession: nil)
-                        } label: {
-                            Text(theme.usesUppercaseHeaders ? "START FRESH" : "Start Fresh")
-                                .font(.system(.subheadline, design: theme.headerDesign).bold())
-                                .foregroundStyle(theme.primaryText)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 13)
-                                .background(theme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: theme.cardCornerRadius)
-                                        .stroke(theme.surfaceBorder, lineWidth: 1)
-                                )
-                                .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-                        }
-                    }
-
-                    Button(role: .destructive) {
-                        sessionToAbandon = openSession
-                        showAbandonDialog = true
-                    } label: {
-                        Label(
-                            theme.usesUppercaseHeaders ? "ABANDON SESSION" : "Abandon Session",
-                            systemImage: "trash"
-                        )
-                        .font(.system(.subheadline, design: theme.headerDesign).weight(.semibold))
-                        .foregroundStyle(Color.red)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(Color.red.opacity(0.08))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: theme.cardCornerRadius)
-                                .stroke(Color.red.opacity(0.35), lineWidth: 1)
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-                    }
-                }
-                .padding()
-                .background(theme.warning.opacity(0.1))
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.cardCornerRadius)
-                        .stroke(theme.warning.opacity(0.45), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-            } else {
-                Button {
-                    activeLaunch = ActiveWorkoutLaunch(programDay: day, existingSession: nil)
-                } label: {
-                    Text(theme.usesUppercaseHeaders ? "START SESSION" : "Start Session")
-                        .font(.system(.headline, design: theme.headerDesign).bold())
-                        .tracking(theme.usesUppercaseHeaders ? 1.5 : 0)
-                        .foregroundStyle(theme.accentText)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(theme.accent)
-                        .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-                }
-            }
-
-            Button {
-                showingPreview = true
-            } label: {
-                Label(
-                    theme.usesUppercaseHeaders ? "WORKOUT PREVIEW" : "Workout Preview",
-                    systemImage: "eye"
-                )
-                .font(.system(.subheadline, design: theme.headerDesign).bold())
-                .foregroundStyle(theme.accent)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(theme.surface)
-                .overlay(
-                    RoundedRectangle(cornerRadius: theme.cardCornerRadius)
-                        .stroke(theme.accent.opacity(0.55), lineWidth: 1)
-                )
-                .clipShape(RoundedRectangle(cornerRadius: theme.cardCornerRadius))
-            }
-            .accessibilityHint("Preview \(program.name) \(day.label)")
-        }
     }
 
     // MARK: - Smart Defaults & Session Actions
@@ -405,10 +390,12 @@ struct WorkoutHomeView: View {
             return
         }
 
-        // Most recently used program (prefer sessions with logged sets, then any session).
+        let adHocID = AdHocWorkoutGenerator.reservedProgramID
         let recentProgramID =
-            sessions.first(where: { !$0.loggedSets.isEmpty && $0.programDay?.program != nil })?.programDay?.program?.externalID
-            ?? sessions.first(where: { $0.programDay?.program != nil })?.programDay?.program?.externalID
+            sessions.first(where: { !$0.isDeleted && !$0.loggedSets.isEmpty && $0.programDay?.program != nil && $0.programDay?.program?.externalID != adHocID })?.programDay?.program?.externalID
+            ?? sessions.first(where: { !$0.isDeleted && !$0.loggedSets.isEmpty && $0.programDay?.program != nil })?.programDay?.program?.externalID
+            ?? sessions.first(where: { !$0.isDeleted && $0.programDay?.program != nil && $0.programDay?.program?.externalID != adHocID })?.programDay?.program?.externalID
+            ?? programs.first(where: { $0.externalID != adHocID })?.externalID
             ?? programs.first?.externalID
 
         selectedProgramID = recentProgramID
@@ -431,9 +418,10 @@ struct WorkoutHomeView: View {
             return
         }
 
-        // Find the most recently completed session in this program.
         let lastCompleted = sessions.first { session in
-            session.programDay?.program?.externalID == program.externalID && !session.isOpen
+            !session.isDeleted &&
+            session.programDay?.program?.externalID == program.externalID &&
+            !session.isOpen
         }
 
         if let lastDay = lastCompleted?.programDay {
@@ -468,7 +456,6 @@ struct WorkoutHomeView: View {
                 suggestedTarget = nil
             }
         } else {
-            // No completed sessions yet for this program.
             let firstWeek = weeks[0]
             let firstDay = program.days
                 .filter { $0.weekNum == firstWeek }

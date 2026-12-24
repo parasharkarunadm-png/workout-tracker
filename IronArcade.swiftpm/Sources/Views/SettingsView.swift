@@ -11,6 +11,9 @@ struct SettingsView: View {
     @AppStorage("selectedThemeID") private var selectedThemeIDRaw: String = ThemeID.ironArcade.rawValue
     @AppStorage("defaultRestSeconds") private var defaultRestSeconds: Int = 90
     @AppStorage("restNotificationsEnabled") private var restNotificationsEnabled: Bool = true
+    @AppStorage("showGamification") private var showGamification: Bool = true
+    @AppStorage("availableEquipmentJSON") private var availableEquipmentJSON: String = ""
+    @AppStorage("excludedExerciseIDsJSON") private var excludedExerciseIDsJSON: String = ""
 
     @Query private var exercises: [Exercise]
     @Query private var aliases: [ExerciseAlias]
@@ -28,6 +31,8 @@ struct SettingsView: View {
     // Sheets
     @State private var importSheetMode: ImportSheetMode?
     @State private var isShowingEncryptSheet = false
+    @State private var isShowingExcludedSheet = false
+    @State private var showLastEquipmentWarning = false
 
     // Danger zone double confirmation
     @State private var isShowingClearStep1 = false
@@ -37,6 +42,8 @@ struct SettingsView: View {
     @State private var statusBanner: StatusBanner?
 
     private let restTimerOptions = [60, 90, 120, 180]
+    private let fallbackEquipmentTypes = ["barbell", "dumbbell", "cable", "machine", "bodyweight", "kettlebell", "band"]
+    private let preferredEquipmentOrder = ["barbell", "dumbbell", "cable", "machine", "bodyweight", "kettlebell", "band"]
 
     private let themeColumns = [
         GridItem(.flexible(), spacing: 12),
@@ -61,6 +68,7 @@ struct SettingsView: View {
                         themePickerSection
                         privacySecuritySection
                         workoutDefaultsSection
+                        gymEquipmentSection
                         dataBackupsSection
                         dangerZoneSection
                     }
@@ -130,6 +138,13 @@ struct SettingsView: View {
                             isShowingExporter = true
                         }
                     }
+                )
+                .environment(\.appTheme, theme)
+            }
+            .sheet(isPresented: $isShowingExcludedSheet) {
+                ExcludedExercisesSheet(
+                    exercises: exercises.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
+                    excludedIDs: excludedExerciseIDsBinding
                 )
                 .environment(\.appTheme, theme)
             }
@@ -291,6 +306,132 @@ struct SettingsView: View {
                     }
                 }
                 .tint(theme.accent)
+
+                Divider().overlay(theme.surfaceBorder)
+
+                Toggle(isOn: $showGamification) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Arcade Mode (XP & Challenges)")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(theme.primaryText)
+                        Text("Shows Level, XP progress, and daily focus card on the Workout tab.")
+                            .font(.caption)
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                }
+                .tint(theme.accent)
+            }
+        }
+    }
+
+    private var gymEquipmentSection: some View {
+        let allTypes = allEquipmentTypes
+        let enabled = enabledEquipmentSet(allTypes: allTypes)
+        let allEnabled = allTypes.allSatisfy { enabled.contains($0) }
+        let excludedCount = excludedExerciseIDs.count
+
+        return sectionCard(title: "My Gym Equipment", icon: "dumbbell.fill") {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Used by the Quick Ad-Hoc Workout builder to suggest exercises for your gym.")
+                    .font(.caption)
+                    .foregroundStyle(theme.secondaryText)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Available Equipment")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(theme.primaryText)
+                        Spacer()
+                        if !allEnabled {
+                            Button("Select All") {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                showLastEquipmentWarning = false
+                                availableEquipmentJSON = ""
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(theme.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 106), spacing: 8)],
+                        spacing: 8
+                    ) {
+                        ForEach(allTypes, id: \.self) { equipment in
+                            let isEnabled = enabled.contains(equipment)
+                            Button {
+                                toggleEquipment(equipment, allTypes: allTypes)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: isEnabled ? "checkmark.circle.fill" : "circle")
+                                        .font(.caption2.weight(.semibold))
+                                    Text(formatEquipmentLabel(equipment))
+                                        .font(.caption.weight(.semibold))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.75)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 9)
+                                .frame(maxWidth: .infinity)
+                                .background(isEnabled ? theme.accent : theme.background)
+                                .foregroundStyle(isEnabled ? theme.accentText : theme.secondaryText)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: max(4, theme.cardCornerRadius - 4))
+                                        .strokeBorder(isEnabled ? theme.accent : theme.surfaceBorder, lineWidth: 1)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: max(4, theme.cardCornerRadius - 4)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if showLastEquipmentWarning {
+                        Text("At least one equipment type must remain enabled.")
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(theme.warning)
+                    }
+                }
+
+                Divider().overlay(theme.surfaceBorder)
+
+                Button {
+                    isShowingExcludedSheet = true
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "nosign")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 24)
+                            .foregroundStyle(excludedCount > 0 ? theme.warning : theme.accent)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Unavailable / Skipped Machines (\(excludedCount))")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(theme.primaryText)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Text("Exclude specific exercises from Ad-Hoc suggestions")
+                                .font(.caption2)
+                                .foregroundStyle(theme.secondaryText)
+                        }
+
+                        Spacer()
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(theme.secondaryText)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(theme.background)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: max(4, theme.cardCornerRadius - 4))
+                            .strokeBorder(theme.surfaceBorder, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: max(4, theme.cardCornerRadius - 4)))
+                }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -541,13 +682,49 @@ struct SettingsView: View {
             let summary = try DataService.importBundle(bundle, into: modelContext)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             statusBanner = StatusBanner(
-                message: "Imported \(summary.programs) new programs, \(summary.exercises) exercises, \(summary.sessions) sessions, \(summary.loggedSets) sets.",
+                message: formatImportSummary(summary),
                 isError: false
             )
         } catch {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             statusBanner = StatusBanner(message: "Import failed: \(error.localizedDescription)", isError: true)
         }
+    }
+
+    private func formatImportSummary(_ summary: ImportSummary) -> String {
+        func plural(_ count: Int, _ singular: String, _ pluralForm: String? = nil) -> String {
+            "\(count) \(count == 1 ? singular : (pluralForm ?? singular + "s"))"
+        }
+
+        let addedParts = [
+            summary.programs > 0 ? plural(summary.programs, "program") : nil,
+            summary.exercises > 0 ? plural(summary.exercises, "exercise") : nil,
+            summary.programSets > 0 ? plural(summary.programSets, "planned set") : nil,
+            summary.sessions > 0 ? plural(summary.sessions, "session") : nil,
+            summary.loggedSets > 0 ? plural(summary.loggedSets, "logged set") : nil
+        ].compactMap { $0 }
+
+        let updatedParts = [
+            summary.updatedPrograms > 0 ? plural(summary.updatedPrograms, "program") : nil,
+            summary.updatedExercises > 0 ? plural(summary.updatedExercises, "exercise") : nil,
+            summary.updatedProgramSets > 0 ? plural(summary.updatedProgramSets, "planned set") : nil,
+            summary.updatedSessions > 0 ? plural(summary.updatedSessions, "session") : nil,
+            summary.updatedLoggedSets > 0 ? plural(summary.updatedLoggedSets, "logged set") : nil
+        ].compactMap { $0 }
+
+        if summary.totalInserted == 0 && summary.totalUpdated == 0 {
+            return "Import complete: 0 new, 0 updated."
+        }
+        if summary.totalInserted == 0 {
+            let detail = updatedParts.isEmpty ? "\(summary.totalUpdated) records" : updatedParts.joined(separator: ", ")
+            return "0 new, \(summary.totalUpdated) updated (\(detail))."
+        }
+        let addedText = addedParts.isEmpty ? "\(summary.totalInserted) records" : addedParts.joined(separator: ", ")
+        if summary.totalUpdated == 0 {
+            return "Added \(addedText)."
+        }
+        let updatedText = updatedParts.isEmpty ? "\(summary.totalUpdated) records" : updatedParts.joined(separator: ", ")
+        return "Added \(addedText) (updated \(updatedText))."
     }
 
     private func preparePlainJSONExport() {
@@ -608,6 +785,90 @@ struct SettingsView: View {
             UINotificationFeedbackGenerator().notificationOccurred(.error)
             statusBanner = StatusBanner(message: "Clear failed: \(error.localizedDescription)", isError: true)
         }
+    }
+
+    private var allEquipmentTypes: [String] {
+        let fromDB = Set(
+            exercises
+                .map { $0.equipment.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+                .filter { !$0.isEmpty }
+        )
+        let pool = fromDB.isEmpty ? Set(fallbackEquipmentTypes) : fromDB
+        return pool.sorted { lhs, rhs in
+            let lhsRank = preferredEquipmentOrder.firstIndex(of: lhs) ?? Int.max
+            let rhsRank = preferredEquipmentOrder.firstIndex(of: rhs) ?? Int.max
+            if lhsRank != rhsRank { return lhsRank < rhsRank }
+            return lhs < rhs
+        }
+    }
+
+    private func enabledEquipmentSet(allTypes: [String]) -> Set<String> {
+        let trimmed = availableEquipmentJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data),
+              !decoded.isEmpty else {
+            return Set(allTypes)
+        }
+        let normalized = Set(decoded.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }.filter { !$0.isEmpty })
+        return normalized.isEmpty ? Set(allTypes) : normalized
+    }
+
+    private func toggleEquipment(_ equipment: String, allTypes: [String]) {
+        var current = enabledEquipmentSet(allTypes: allTypes).intersection(Set(allTypes))
+        if current.contains(equipment) {
+            if current.count <= 1 {
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                showLastEquipmentWarning = true
+                return
+            }
+            current.remove(equipment)
+        } else {
+            current.insert(equipment)
+        }
+
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        showLastEquipmentWarning = false
+
+        if Set(allTypes).isSubset(of: current) {
+            availableEquipmentJSON = ""
+        } else {
+            let sorted = current.sorted()
+            if let data = try? JSONEncoder().encode(sorted),
+               let json = String(data: data, encoding: .utf8) {
+                availableEquipmentJSON = json
+            }
+        }
+    }
+
+    private func formatEquipmentLabel(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+            .capitalized
+    }
+
+    private var excludedExerciseIDs: Set<Int> {
+        let trimmed = excludedExerciseIDsJSON.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let data = trimmed.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([Int].self, from: data) else {
+            return []
+        }
+        return Set(decoded)
+    }
+
+    private var excludedExerciseIDsBinding: Binding<Set<Int>> {
+        Binding(
+            get: { excludedExerciseIDs },
+            set: { newSet in
+                if newSet.isEmpty {
+                    excludedExerciseIDsJSON = ""
+                } else if let data = try? JSONEncoder().encode(newSet.sorted()),
+                          let json = String(data: data, encoding: .utf8) {
+                    excludedExerciseIDsJSON = json
+                }
+            }
+        )
     }
 
     private func dateStamp() -> String {
@@ -715,7 +976,8 @@ private struct ThemeSwatchCard: View {
                         .font(.system(.caption, design: candidate.headerDesign).weight(.bold))
                         .foregroundStyle(candidate.primaryText)
                         .lineLimit(1)
-                    Spacer()
+                        .minimumScaleFactor(0.75)
+                    Spacer(minLength: 4)
                     if isSelected {
                         Image(systemName: "checkmark.circle.fill")
                             .font(.caption)
@@ -727,10 +989,12 @@ private struct ThemeSwatchCard: View {
                     .font(.caption2)
                     .foregroundStyle(candidate.secondaryText)
                     .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(10)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(candidate.surface)
             .overlay(
                 RoundedRectangle(cornerRadius: candidate.cardCornerRadius)
@@ -1146,5 +1410,167 @@ private struct ImportPreviewSheet: View {
                 .font(.subheadline.weight(.bold).monospacedDigit())
                 .foregroundStyle(theme.primaryText)
         }
+    }
+}
+
+// MARK: - Excluded Exercises Sheet
+
+private struct ExcludedExercisesSheet: View {
+    @Environment(\.appTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    let exercises: [Exercise]
+    @Binding var excludedIDs: Set<Int>
+
+    @State private var searchText = ""
+    @State private var showSkippedOnly = false
+
+    private var filteredExercises: [Exercise] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return exercises.filter { ex in
+            if showSkippedOnly && !excludedIDs.contains(ex.externalID) {
+                return false
+            }
+            guard !query.isEmpty else { return true }
+            return ex.name.lowercased().contains(query)
+                || ex.equipment.lowercased().contains(query)
+                || ex.primaryMuscle.lowercased().contains(query)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                theme.background.ignoresSafeArea()
+
+                VStack(spacing: 0) {
+                    HStack(spacing: 8) {
+                        filterPill(
+                            title: "All (\(exercises.count))",
+                            selected: !showSkippedOnly
+                        ) {
+                            showSkippedOnly = false
+                        }
+                        filterPill(
+                            title: "Skipped (\(excludedIDs.count))",
+                            selected: showSkippedOnly
+                        ) {
+                            showSkippedOnly = true
+                        }
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+
+                    if exercises.isEmpty {
+                        VStack(spacing: 10) {
+                            Image(systemName: "dumbbell")
+                                .font(.largeTitle)
+                                .foregroundStyle(theme.secondaryText)
+                            Text("No exercises loaded yet")
+                                .font(.headline)
+                                .foregroundStyle(theme.primaryText)
+                            Text("Import a seed or program backup in Settings to manage skipped machines.")
+                                .font(.caption)
+                                .foregroundStyle(theme.secondaryText)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(32)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else if filteredExercises.isEmpty {
+                        VStack(spacing: 8) {
+                            Text(showSkippedOnly ? "No skipped exercises" : "No matches")
+                                .font(.headline)
+                                .foregroundStyle(theme.primaryText)
+                            Text(showSkippedOnly ? "Tap any exercise in All to exclude it from Ad-Hoc suggestions." : "Try a different search term.")
+                                .font(.caption)
+                                .foregroundStyle(theme.secondaryText)
+                                .multilineTextAlignment(.center)
+                        }
+                        .padding(32)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        List(filteredExercises, id: \.externalID) { exercise in
+                            let isExcluded = excludedIDs.contains(exercise.externalID)
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                if isExcluded {
+                                    excludedIDs.remove(exercise.externalID)
+                                } else {
+                                    excludedIDs.insert(exercise.externalID)
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: isExcluded ? "nosign" : "checkmark.circle.fill")
+                                        .font(.body)
+                                        .foregroundStyle(isExcluded ? theme.warning : theme.success)
+
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(exercise.name)
+                                            .font(.subheadline.weight(.medium))
+                                            .foregroundStyle(isExcluded ? theme.secondaryText : theme.primaryText)
+                                            .strikethrough(isExcluded, color: theme.secondaryText)
+                                        Text("\(exercise.primaryMuscle.replacingOccurrences(of: "_", with: " ").capitalized) • \(exercise.equipment.replacingOccurrences(of: "_", with: " ").capitalized)")
+                                            .font(.caption2)
+                                            .foregroundStyle(theme.secondaryText)
+                                    }
+
+                                    Spacer()
+
+                                    if isExcluded {
+                                        Text("Skipped")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .foregroundStyle(theme.warning)
+                                            .background(theme.warning.opacity(0.14))
+                                            .clipShape(Capsule())
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(theme.surface)
+                        }
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                    }
+                }
+            }
+            .navigationTitle("Skipped Machines")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $searchText, prompt: "Search exercises or equipment")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if !excludedIDs.isEmpty {
+                        Button("Clear All") {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            excludedIDs = []
+                        }
+                        .foregroundStyle(theme.accent)
+                    }
+                }
+            }
+        }
+    }
+
+    private func filterPill(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.semibold).monospacedDigit())
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(selected ? theme.accent : theme.surface)
+                .foregroundStyle(selected ? theme.accentText : theme.primaryText)
+                .overlay(
+                    Capsule()
+                        .strokeBorder(selected ? theme.accent : theme.surfaceBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }

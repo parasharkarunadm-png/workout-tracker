@@ -15,26 +15,22 @@ struct WorkoutPreviewSheet: View {
     }
 
     private var groups: [PreviewExerciseGroup] {
-        let sortedAll = programDay.sets.sorted {
-            if $0.setNum != $1.setNum { return $0.setNum < $1.setNum }
-            return $0.externalID < $1.externalID
-        }
+        var bucket: [Int: (Exercise, [ProgramSet], Int)] = [:]
 
-        var order: [Int] = []
-        var bucket: [Int: (Exercise, [ProgramSet])] = [:]
-
-        for ps in sortedAll {
+        for ps in programDay.sets {
             guard let ex = ps.exercise else { continue }
-            if bucket[ex.externalID] == nil {
-                order.append(ex.externalID)
-                bucket[ex.externalID] = (ex, [ps])
+            if var entry = bucket[ex.externalID] {
+                entry.1.append(ps)
+                if ps.externalID < entry.2 { entry.2 = ps.externalID }
+                bucket[ex.externalID] = entry
             } else {
-                bucket[ex.externalID]?.1.append(ps)
+                bucket[ex.externalID] = (ex, [ps], ps.externalID)
             }
         }
 
-        return order.compactMap { exID in
-            guard let (ex, sets) = bucket[exID] else { return nil }
+        let orderedEntries = bucket.values.sorted { $0.2 < $1.2 }
+
+        return orderedEntries.map { ex, sets, _ in
             let sortedSets = sets.sorted {
                 if $0.setType.sortPriority != $1.setType.sortPriority {
                     return $0.setType.sortPriority < $1.setType.sortPriority
@@ -43,7 +39,7 @@ struct WorkoutPreviewSheet: View {
                 return $0.externalID < $1.externalID
             }
             let labels = WorkoutLogic.labelSets(sortedSets.map(\.setType))
-            return PreviewExerciseGroup(id: exID, exercise: ex, sets: sortedSets, labels: labels)
+            return PreviewExerciseGroup(id: ex.externalID, exercise: ex, sets: sortedSets, labels: labels)
         }
     }
 
@@ -181,22 +177,26 @@ struct WorkoutPreviewSheet: View {
 
     private func targetDescription(for ps: ProgramSet) -> String {
         let repPart: String
-        if ps.setType == .amrap || ps.targetReps == nil {
-            repPart = "AMRAP"
+        if ps.setType == .amrap {
+            if let reps = ps.targetReps {
+                repPart = "\(reps)+ AMRAP"
+            } else {
+                repPart = "AMRAP"
+            }
         } else if let reps = ps.targetReps {
             repPart = "\(reps) reps"
         } else {
-            repPart = "Target reps"
+            let notesLower = (ps.notes ?? "").lowercased()
+            if notesLower.contains("sec") || notesLower.contains("min") || notesLower.contains("hold") {
+                repPart = "Timed"
+            } else {
+                repPart = "—"
+            }
         }
 
         var parts = [repPart]
         if let pct = ps.targetPct1rm, pct > 0 {
-            let percent = pct <= 1.5 ? pct * 100.0 : pct
-            let rounded = percent.rounded()
-            let formatted = abs(percent - rounded) < 0.05
-                ? "\(Int(rounded))%"
-                : String(format: "%.1f%%", percent)
-            parts.append("@ \(formatted) 1RM")
+            parts.append("@ \(WorkoutLogic.formatPct1RM(pct)) 1RM")
         }
         if ps.setType == .warmup {
             parts.append("(Warm-up)")
